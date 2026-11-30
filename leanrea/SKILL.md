@@ -5,7 +5,7 @@ description: Reverse engineer shipped software with plain local CLI tools, no MC
 
 # leanrea: fast path
 
-Fastest command and the traps. Say the op. The shim picks the binary.
+Say the op. The shim picks the binary.
 
 ## Rules
 - Never write the target. Read-only probes (`file`, `nm`, `strings`, disassembly redirected to a file) use the original. **copy-tree** only before a step that writes into the tree. Notes go to `$TMPDIR/re/n-<name>`, not the union dir.
@@ -15,7 +15,7 @@ Fastest command and the traps. Say the op. The shim picks the binary.
 - Batch probes into one shell call (`;`, `echo '--- name'`; quote `==`, zsh expands it). Cap with `head` or `-m`.
 - Mark each claim **seen** (file:offset, symbol, or string), **inferred**, or **unknown**. Not found is not "absent". Static reading is not observed execution.
 - A missing tool is not a blocker: next cell in the row, or `brew` / `apt`/`dnf` / `pkg` / `winget` if the user allows it.
-- Turns cost more than bytes. One batched recon, one or two slices, then answer. Do not re-verify what you already saw.
+- Stop once the question has evidence. Do not re-verify.
 
 ## Shims
 Light→heavy, left to right. Do not open Frida, lldb, gdb, or windbg if a tracer can answer. Tracer EPERM (container, CI, SIP/AMFI, jail) is **unknown**, not "no behavior".
@@ -70,37 +70,36 @@ A=./app.asar; X=$TMPDIR/re/asar; rm -rf $X; npx -y @electron/asar extract $A $X 
 ```
 Slice: `rg -uu -o --glob '!node_modules' '.{0,250}NEEDLE.{0,250}' $X | head -20`.
 
-Go: `go version -m T` is usually enough. Tracer: set `D=$TMPDIR/re/n-<name>` and run attach-tracer. `rg` the log for open/connect/exec. EPERM: stop.
+Go: `go version -m T`. Tracer: attach-tracer into `$D`. `rg` open/connect/exec.
 
 ## Router
 | Target (detect) | Fastest path |
 |---|---|
-| Electron (`app.asar`) | `npx -y @electron/asar extract app.asar X` (also `app.asar.unpacked/` for `.node`). Entry: `jq .main X/package.json`. Surface: `rg -n -o '.{0,120}(ipcMain\.(handle\|handleOnce\|on\|once)\|ipcRenderer\.(invoke\|send\|sendSync\|on)\|contextBridge\.exposeIn(Main\|Isolated)World\|webPreferences\|preload:\|nodeIntegration\|contextIsolation\|sandbox\|\.node\b).{0,160}' -uu X --glob '!node_modules'`. Hidden channels: `rg -uu -o '"[a-z]+:[a-z0-9:-]+"' X/<main> \| sort -u`. Fuses: `npx -y @electron/fuses read --app A.app`. |
+| Electron (`app.asar`) | First move. `rg -uu -o --glob '!node_modules' '.{0,120}(ipcMain\.(handle\|handleOnce\|on\|once)\|ipcRenderer\.(invoke\|send\|sendSync\|on)\|contextBridge\.exposeIn(Main\|Isolated)World\|webPreferences\|preload:\|nodeIntegration\|contextIsolation\|sandbox\|\.node\b).{0,120}' X`. `rg -uu -o '"[a-z]+:[a-z0-9:-]+"' X/<main> \| sort -u`. `npx -y @electron/fuses read --app A.app`. |
 | Minified JS | `sourceMappingURL`; `jq -r '.sources[]'` if `sourcesContent`. Webpack: grep the module id, then slice. Pretty: `npx -y prettier --parser babel F > F.pretty.js`. |
 | Hermes / bytenode | Hermes magic `c6 1f bc 03`: `hermes-dec` / `hbc-decompiler`. `.jsc` will not decompile: strings and hooks. |
-| Mach-O | `lipo -info` (thin: `lipo -thin arm64 -o T1 T`). `otool -L`; list-exports; list-imports; `strings -a -n 6`; `otool -l \| rg -A3 'LC_(RPATH\|BUILD_VERSION)'`; `codesign -d --entitlements :- T`; `otool -ov`; `xcrun swift-demangle --compact`. |
-| Native logic | disassemble to `$D/dis.txt`. `rg -n '^_?.*Name.*:$'`. Calls: `awk '/^FUNC:/{p=1} p&&/^[_a-zA-Z].*:$/&&!/FUNC/{exit} p' dis.txt \| rg 'bl\|call\|literal\|cmp'`. `otool -tV` labels literals and stubs. Pseudocode only: Ghidra `analyzeHeadless $D p -import T -postScript DecompileAll.java -deleteProject` or `r2 -qc 'aaa; pdc @ sym.X' T`. |
-| ELF (Linux/BSD) | `readelf -hlSW` (`llvm-readelf` on BSD base), list-imports, list-exports, disassemble. `pwn checksec` or `checksec --file`. |
-| PE | `dumpbin /HEADERS` plus list-exports, list-imports, disassemble. Resources: `wrestool` or `pefile`. No dumpbin: `llvm-objdump -x -d`. |
-| Go | `go version -m T` (toolchain, path, mod, deps, flags). Else `strings -a T \| rg -m1 -A200 'Go buildinf'`. Symbols survive strip: `go tool nm T \| rg main\.`. |
-| Rust | `cargo audit bin T`, or zlib-inflate `.dep-v0` / `__DATA,.dep-v0`. Compiler: `strings -a T \| rg -o '/rustc/[0-9a-f]{40}' \| sort -u`. Crates: `strings -a T \| rg -o '[a-z0-9_-]+-[0-9]+\.[0-9]+\.[0-9]+/src' \| sort -u`. |
-| .NET | `ilspycmd -p -o X T.dll` (`dotnet tool install -g ilspycmd`), then `rg`. P/Invoke: `rg DllImport X`. NativeAOT/IL2CPP: native rows. |
-| APK | `jadx -d X --show-bad-code a.apk`, then `rg`. Manifest only: `apktool d --no-src -o X a.apk`. `unzip -l`. `libflutter.so`: Flutter (`blutter`). `libhermes.so`: React Native. |
+| Mach-O | `lipo -thin arm64 -o T1 T` if fat. `otool -l \| rg -A3 'LC_(RPATH\|BUILD_VERSION)'`; `codesign -d --entitlements :- T`; `otool -ov`; `xcrun swift-demangle --compact`. |
+| Native logic | disassemble to `$D/dis.txt` and slice one function. Pseudocode only: Ghidra `analyzeHeadless $D p -import T -postScript DecompileAll.java -deleteProject` or `r2 -qc 'aaa; pdc @ sym.X' T`. |
+| ELF (Linux/BSD) | First move. `checksec --file T` or `pwn checksec T`. |
+| PE | First move. Resources: `wrestool` or `pefile`. |
+| Go | `go version -m T`. Else `strings -a T \| rg -m1 -A200 'Go buildinf'`. `go tool nm T \| rg main\.`. |
+| Rust | `cargo audit bin T`, or zlib-inflate `.dep-v0` / `__DATA,.dep-v0`. `strings -a T \| rg -o '/rustc/[0-9a-f]{40}' \| sort -u`. `strings -a T \| rg -o '[a-z0-9_-]+-[0-9]+\.[0-9]+\.[0-9]+/src' \| sort -u`. |
+| .NET | `ilspycmd -p -o X T.dll`, then `rg DllImport`. NativeAOT/IL2CPP: native rows. |
+| APK | `jadx -d X --show-bad-code a.apk`, then `rg`. Manifest only: `apktool d --no-src -o X a.apk`. `unzip -l`. `libflutter.so`: `blutter`. `libhermes.so`: Hermes row. |
 | Flutter hash | In `libapp.so`, magic `f5 f5 dc dc`; 32 hex chars at +20 are the snapshot hash. |
 | WASM | `wasm-objdump -x`, `wasm2wat`, `wasm-decompile`. |
-| SQLite | copy-tree the db and its `-wal` (reflink or APFS). `sqlite3 'file:C?mode=ro' '.schema'`; `SELECT * FROM t LIMIT 20`. |
-| plist / nib / car | `plutil -p F` (bundle id, URL schemes, privacy strings). `assetutil --info Assets.car`. |
+| SQLite | copy-tree the db and `-wal`. `sqlite3 'file:C?mode=ro' '.schema'`; `SELECT * FROM t LIMIT 20`. |
+| plist / nib / car | `plutil -p F`. `assetutil --info Assets.car`. |
 | pcap / HAR | `tshark -r C -q -z conv,tcp`; `tshark -r C -T fields -e dns.qry.name -e tls.handshake.extensions_server_name -e http.request.full_uri \| sort -u`. HAR: `jq -r '.log.entries[].request \| .method+" "+.url'`. |
 | Firmware | `binwalk -e F` or `unblob -e X F`, then this table. |
 | Website | `curl -sL URL`, then slice the scripts. Runtime: Playwright `page.on('request')` or Chrome `--remote-debugging-port`. |
 | Running app | attach-tracer. Android: `adb logcat`, then `frida -U -f pkg -l hook.js`. Electron `--inspect` only if the RunAsNode/inspect fuses allow it. |
 
 ## Speed
-- list-imports + `strings` + list-exports before any disassembly.
 - A string's function is the label above its literal-pool or `.rodata` xref.
-- A `bl`/`call` target's name is the protocol (`getpeereid`, `write`, `std::hash`). Read the calls, not every instruction.
+- A `bl`/`call` name is the protocol. Read the calls, not every instruction.
 - JS: native call, then its class, then the IPC registration, then preload.
-- Diff inventories (list-exports, modules, `go version -m`) before diffing code.
+- Diff list-exports, modules, or `go version -m` before any code.
 - Rebuild the smallest equivalent and test it against the original.
 
 ## Install (only on request)

@@ -9,7 +9,7 @@ REA (Reverse Engineer Anything) puts an MCP layer between your agent and tools i
 |  | REA 6.5.0 | leanrea |
 |---|---|---|
 | What gets installed | 25 MB npm package + MCP server | one `SKILL.md` |
-| Instructions | 23.5 KB skill + 48.8 KB references | one file, ~10 KB here (upstream was 8 KB) |
+| Instructions | 23.5 KB skill + 48.8 KB references | one file, ~9.6 KB here (upstream was 8 KB) |
 | Tools added to the agent | 207 (3.35 MB of definitions) | 0 (uses Bash) |
 | Context for "Reply OK", all tools loaded | 400.7k tokens, $1.60 | 34.5k tokens, $0.09 |
 
