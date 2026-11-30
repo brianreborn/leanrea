@@ -1,19 +1,21 @@
 # leanrea
 
-**One 8 KB skill file that does what [REA](https://github.com/morluto/rea) does: no MCP server, no 207 tools, no setup.**
+**One short skill file that does what [REA](https://github.com/morluto/rea) does: no MCP server, no 207 tools, no setup.**
+
+This is a fork of [aicodeking/leanrea](https://github.com/aicodeking/leanrea). Upstream routes straight to native CLIs and stays one file. This fork adds the portability layer discussed after the launch: a shim table (disassemble / list-exports / list-imports / attach-tracer) for Linux, macOS, BSD and Windows, denser PE paths (`dumpbin`, Dependencies, WinDbg), an explicit light-to-heavy tracer order, and a one-line note for sandboxes where ptrace/dtrace/ktrace are blocked.
 
 REA (Reverse Engineer Anything) puts an MCP layer between your agent and tools it can already use: asar, otool, nm, `go version -m`, jadx, apktool, Ghidra, tshark, binwalk, sqlite3. leanrea drops that layer. It tells the agent which command is fastest for each kind of target, gives it ready-to-paste recon commands, and lists the traps that REA's code handles for you. The agent then runs the real tools itself.
 
 |  | REA 6.5.0 | leanrea |
 |---|---|---|
 | What gets installed | 25 MB npm package + MCP server | one `SKILL.md` |
-| Instructions | 23.5 KB skill + 48.8 KB references | 8 KB |
+| Instructions | 23.5 KB skill + 48.8 KB references | one short skill (upstream was 8 KB; this fork adds the shim table) |
 | Tools added to the agent | 207 (3.35 MB of definitions) | 0 (uses Bash) |
 | Context for "Reply OK", all tools loaded | 400.7k tokens, $1.60 | 34.5k tokens, $0.09 |
 
 ## Benchmark
 
-Claude Code headless (`claude -p`), Sonnet 5.5, macOS arm64. 4 reverse-engineering tasks × 3 reps × 3 arms, with the arms run side by side. Answers are graded against hand-made keys.
+Claude Code headless (`claude -p`), Sonnet 5.5, macOS arm64. 4 reverse-engineering tasks × 3 reps × 3 arms, with the arms run side by side. Answers are graded against hand-made keys. Figures below are upstream's, before this fork's shim table.
 
 | arm | total wall time | cost | turns | tokens | score |
 |---|---|---|---|---|---|
@@ -48,22 +50,22 @@ Full tables, the context-overhead runs and caveats: [bench/BENCHMARK.md](bench/B
 ## Install
 
 ```sh
-npx skills add aicodeking/leanrea
+npx skills add brianreborn/leanrea
 ```
 
 This uses the [skills CLI](https://skills.sh). It finds the `leanrea` skill and asks which agents to install it for: Claude Code, Codex, Cursor, Gemini CLI, OpenCode and the others it supports.
 
 Common variants:
 ```sh
-npx skills add aicodeking/leanrea -g                    # install for your user, in every project
-npx skills add aicodeking/leanrea -a claude-code -y     # Claude Code only, no prompts
-npx skills add aicodeking/leanrea -g -a '*' -y          # every supported agent, user level
+npx skills add brianreborn/leanrea -g                    # install for your user, in every project
+npx skills add brianreborn/leanrea -a claude-code -y     # Claude Code only, no prompts
+npx skills add brianreborn/leanrea -g -a '*' -y          # every supported agent, user level
 npx skills update leanrea                               # pull the latest version later
 ```
 
 Manual install, if you prefer:
 ```sh
-git clone https://github.com/aicodeking/leanrea
+git clone https://github.com/brianreborn/leanrea
 mkdir -p ~/.claude/skills && cp -R leanrea/leanrea ~/.claude/skills/
 ```
 If an agent has no skills support, paste `leanrea/SKILL.md` into its rules or system prompt; it is plain text.
@@ -76,27 +78,31 @@ Use it:
 ## What's in the skill
 
 - **Rules:**
-  - Work on a copy.
+  - Work on a copy (`cp -c` on APFS, `cp` elsewhere).
   - Route by `file` and magic bytes first.
   - Slice minified files instead of reading them.
   - Batch probes into one shell call.
   - Search extracted trees with `rg -uu`, because bundlers hide code in dot-folders like `.webpack/`.
   - Mark each claim as seen, inferred or unknown.
+  - Tracer fallbacks: strace (Linux), ktrace/kdump or truss (BSD), dtruss/truss (macOS), procmon (Windows).
+- **Shims:** abstract ops (`disassemble`, `list-exports`, `list-imports`, `attach-tracer`) mapped to the native binary on Linux, macOS, BSD and Windows. Dynamic ops are light→heavy. A tracer denied inside a container, CI job, SIP/AMFI or jail is unknown, not "nothing happened".
 - **Router:** the fastest command for each target type:
   - Electron/asar (IPC, preload, `contextBridge`, fuses)
   - minified web bundles and source maps
   - Hermes/bytenode
   - Mach-O (exports, imports, entitlements, ObjC/Swift)
-  - native disassembly, ELF/PE
+  - native disassembly
+  - ELF on Linux and BSD
+  - PE (`dumpbin`, Dependencies, WinDbg)
   - Go buildinfo, Rust cargo-auditable, .NET, Android APKs, the Flutter snapshot hash
   - WASM, SQLite, plists, pcap/HAR, firmware
-  - websites and runtime tracing
-- **First moves:** one paste-and-run command each for native binaries and Electron apps. Each gets the whole inventory in a single tool call.
-- **Speed patterns:** start from strings and imports, find a string's function through the otool literal-pool comments, read call sequences rather than every instruction, and diff inventories before diffing code.
+  - websites and runtime tracing (light tracer before a debugger, on every OS including BSD)
+- **First moves:** one paste-and-run command each for Mach-O, ELF and Electron, plus an attach-first tracer block (strace, dtruss/truss, ktrace/kdump). Each inventory is a single tool call.
+- **Speed patterns:** start from strings and imports, find a string's function through the disassembly, read call sequences rather than every instruction, and diff inventories before diffing code.
 
 ## Reproduce the benchmark
 
-Needs macOS with the target Electron app installed (see `bench/setup.sh`), `gh` from Homebrew, Node, and Claude Code logged in.
+Needs macOS with the target Electron app installed (see `bench/setup.sh`), `gh` from Homebrew, Node, and Claude Code logged in. The numbers above are from upstream; re-run if you want this fork measured.
 ```sh
 cd bench
 ./setup.sh        # installs rea-agents@6.5.0, copies the targets into bench/work (gitignored)
@@ -110,4 +116,4 @@ The answer keys in `tasks.json` match the app versions used here and a `gh` buil
 
 REA is an impressive, well-documented project by the morluto team. Most of the gotchas in this skill came from reading their code and docs. leanrea isn't affiliated with REA. It is just a test of whether a model with plain tools and a short note can do the same work faster.
 
-MIT licensed.
+Upstream skill: [aicodeking/leanrea](https://github.com/aicodeking/leanrea). MIT licensed.
