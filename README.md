@@ -2,7 +2,7 @@
 
 **One short skill file that does what [REA](https://github.com/morluto/rea) does: no MCP server, no 207 tools, no setup.**
 
-This is a fork of [aicodeking/leanrea](https://github.com/aicodeking/leanrea). Upstream routes straight to native CLIs and stays one file. This fork adds the portability layer discussed after the launch: a shim table (disassemble / list-exports / list-imports / attach-tracer) for Linux, macOS, BSD and Windows, denser PE paths (`dumpbin`, Dependencies, WinDbg), an explicit light-to-heavy tracer order, and a one-line note for sandboxes where ptrace/dtrace/ktrace are blocked.
+This is a fork of [aicodeking/leanrea](https://github.com/aicodeking/leanrea). Upstream routes straight to native CLIs and stays one file. This fork adds the portability layer discussed after the launch: a shim table (disassemble / list-exports / list-imports / attach-tracer) for Linux, macOS, BSD and Windows, denser PE paths (`dumpbin`, Dependencies, WinDbg), an explicit light-to-heavy tracer order, and a one-line note for sandboxes where ptrace/dtrace/ktrace are blocked. `cp -c` is now the abstract pair **copy-tree** / **remove-copied-tree**: CoW union mounts where the OS has one (overlayfs, fuse-overlayfs, unionfs-fuse, aufs, FreeBSD/DragonFly unionfs, NetBSD union), then APFS clone, btrfs snapshot, reflink, ZFS clone, or ReFS block clone.
 
 REA (Reverse Engineer Anything) puts an MCP layer between your agent and tools it can already use: asar, otool, nm, `go version -m`, jadx, apktool, Ghidra, tshark, binwalk, sqlite3. leanrea drops that layer. It tells the agent which command is fastest for each kind of target, gives it ready-to-paste recon commands, and lists the traps that REA's code handles for you. The agent then runs the real tools itself.
 
@@ -78,7 +78,7 @@ Use it:
 ## What's in the skill
 
 - **Rules:**
-  - Work on a copy (`cp -c` on APFS, `cp` elsewhere).
+  - copy-tree / remove-copied-tree (CoW union mount, else reflink; unmount before delete).
   - Route by `file` and magic bytes first.
   - Slice minified files instead of reading them.
   - Batch probes into one shell call.
