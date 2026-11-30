@@ -8,7 +8,7 @@ description: Reverse engineer shipped software with plain local CLI tools, no MC
 You already know these tools. This file only lists the fastest command for each target, and the traps. Name an abstract op from Shims; pick the binary for this OS. Do not hard-code a Linux or macOS tool on the other platforms.
 
 ## Rules
-- Never mutate the target. **copy-tree** it (CoW union mount if this OS has one, else a same-volume reflink, else a plain copy) to `$TMPDIR/re/<name>` and reuse that tree if it exists. **remove-copied-tree** unmounts before it deletes, and never deletes the lower layer. Tracer fallbacks: strace (Linux), ktrace/kdump or truss (BSD), dtruss/truss (macOS), procmon (Windows).
+- Never mutate the target. Read-only probes (`file`, `nm`, `strings`, a disassembly redirected to a file) run on the original. **copy-tree** only before a step that writes into the tree. Notes go to `$TMPDIR/re/n-<name>`, not into the union dir. **remove-copied-tree** unmounts before it deletes, and never deletes the lower layer. Tracer fallbacks: strace (Linux), ktrace/kdump or truss (BSD), dtruss/truss (macOS), procmon (Windows).
 - Route by `file -b T` and the magic bytes first. Run the cheapest inventory next. Only then decompile or read code.
 - `rg` skips hidden and ignored files, and bundlers hide code (Electron: `.webpack/`, `.vite/`). Always search extracted trees with `rg -uu`.
 - Never `cat` a big or minified file. Slice it: `rg -o '.{0,200}NEEDLE.{0,200}' F | head`. Dump a disassembly once to a file, then grep that file.
@@ -30,15 +30,16 @@ One op, one row. The rest of this skill says the op, not the binary. Dynamic ops
 In containers, CI, SIP/AMFI and jails, ptrace, dtrace and ktrace are often EPERM. That denial is **unknown**, not "no behavior". Stay on the static rows.
 
 ## copy-tree / remove-copied-tree
-A writable tree whose source stays immutable. `D=$TMPDIR/re/<name>`. Reuse `D` if that mount or clone already exists, and remember which row you used so the teardown matches. Prefer a CoW union mount (only the delta is stored). upperdir and the overlay workdir must be empty and on the same filesystem.
+A writable tree whose source stays immutable. `D=$TMPDIR/re/<name>`, with `SRC` and every mount path absolute. Reuse `D` if that mount or clone already exists, and remember which row you used. Prefer a CoW union mount. upperdir and the overlay workdir must be empty and on the same filesystem. If the mount returns EPERM or ENOTSUP, fall through. Do not write `SRC` instead.
 
 | Union | copy-tree | remove-copied-tree |
 |---|---|---|
 | Linux overlayfs | `mkdir -p $D/u $D/w $D/m && mount -t overlay overlay -o lowerdir=SRC,upperdir=$D/u,workdir=$D/w,metacopy=on $D/m`. Drop `metacopy=on` if the kernel rejects it. Add `redirect_dir=on` if renaming a lower directory returns EXDEV. Work in `$D/m`. | `umount $D/m && rm -rf $D` |
-| fuse-overlayfs (no root) | `mkdir -p $D/u $D/w $D/m && fuse-overlayfs -o lowerdir=SRC,upperdir=$D/u,workdir=$D/w $D/m` | `fusermount3 -u $D/m \|\| umount $D/m`; then `rm -rf $D` |
-| unionfs-fuse | `mkdir -p $D/u $D/m && unionfs-fuse -o cow $D/u=RW:SRC=RO $D/m` | `fusermount3 -u $D/m`; then `rm -rf $D` |
+| fuse-overlayfs (no root) | `mkdir -p $D/u $D/w $D/m && fuse-overlayfs -o lowerdir=SRC,upperdir=$D/u,workdir=$D/w $D/m` | `fusermount3 -u $D/m \|\| fusermount -u $D/m \|\| umount $D/m`; then `rm -rf $D` |
+| unionfs-fuse | `mkdir -p $D/u $D/m && unionfs-fuse -o cow $D/u=RW:SRC=RO $D/m` (some packages name the binary `unionfs`) | `fusermount3 -u $D/m \|\| fusermount -u $D/m`; then `rm -rf $D` |
 | aufs | `mkdir -p $D/u $D/m && mount -t aufs -o br:$D/u=rw:SRC=ro none $D/m` | `umount $D/m && rm -rf $D` |
-| FreeBSD / DragonFly unionfs | `mkdir -p $D/u && mount -t unionfs -o below,noatime,copymode=transparent SRC $D/u`. Work in `$D/u` (upper layer and mount point). CoW is the default: a write copies the lower file up. Drop `copymode=transparent` if the mount rejects it. | `umount $D/u && rm -rf $D` |
+| FreeBSD unionfs | `mkdir -p $D/u && mount -t unionfs -o below,noatime,copymode=transparent SRC $D/u`. Work in `$D/u` (upper layer and mount point). A write copies the lower file up. | `umount $D/u && rm -rf $D` |
+| DragonFly union | `mkdir -p $D/u && mount_union -b SRC $D/u` (4.4BSD `-b`, not FreeBSD `copymode`). If `mount_union` is absent, fall through. Work in `$D/u`. | `umount $D/u && rm -rf $D` |
 | NetBSD union | `mkdir -p $D/u && mount_union -b SRC $D/u` (same as `mount -t union -o -b SRC $D/u`). Work in `$D/u`. | `umount $D/u && rm -rf $D` |
 
 No union mount on current macOS, OpenBSD, illumos, or Windows (WCIFS is container-only; do not invent a `mount`). Fall through in this order:
@@ -46,24 +47,24 @@ No union mount on current macOS, OpenBSD, illumos, or Windows (WCIFS is containe
 | Clone | copy-tree | remove-copied-tree |
 |---|---|---|
 | macOS APFS | `mkdir -p $D && cp -cR SRC $D/tree`. `cp -c` alone is not a tree copy. If clonefile fails (not APFS, or cross-volume), `cp -R` or `ditto SRC $D/tree`. | `rm -rf $D` |
-| btrfs subvolume | `btrfs subvolume snapshot SRC $D/tree` | `btrfs subvolume delete $D/tree` |
+| btrfs subvolume | `btrfs subvolume snapshot SRC $D/tree` only when `SRC` itself is a subvolume, not a subdirectory of one | `btrfs subvolume delete $D/tree` |
 | reflink (btrfs, XFS, OpenZFS block cloning) | GNU: `cp -a --reflink=auto SRC $D/tree`. FreeBSD `cp -R` uses `copy_file_range` when `vfs.zfs.bclone_enabled=1`. | `rm -rf $D` |
-| ZFS dataset (FreeBSD, Linux, illumos) | `zfs snapshot DS@re-NAME && zfs clone DS@re-NAME DS/re-NAME` | `zfs destroy DS/re-NAME && zfs destroy DS@re-NAME` |
+| ZFS dataset (FreeBSD, Linux, illumos) | `zfs snapshot DS@re-NAME && zfs clone DS@re-NAME DS/re-NAME` only when `SRC` is that dataset's mountpoint | `zfs destroy DS/re-NAME && zfs destroy DS@re-NAME` |
 | Windows ReFS | `Copy-Item -LiteralPath SRC -Destination $D\tree -Recurse` block-clones on the same ReFS volume. NTFS is a full copy. | `Remove-Item -Recurse -Force $D` |
 | else | `cp -a SRC $D/tree`, or `robocopy SRC $D\tree /E` | delete only `$D` |
 
-`rm -rf` on a live union mount whiteouts or copy-up into the source. Unmount first. Never pass the lower layer, `SRC`, to remove-copied-tree. One file (a sqlite db) uses the reflink or APFS row, plus its `-wal`, not a union mount.
+`rm -rf` on a live union mount whiteouts or copy-up into the source. Unmount first. Never pass the lower layer, `SRC`, to remove-copied-tree. A directory you created (`asar` extract, `jadx -d`) is not a union; deleting it is fine. One file (a sqlite db) uses the reflink or APFS row, plus its `-wal`, not a union mount.
 
 ## First move: one call each, paste and run
 Native (Mach-O):
 ```sh
-T=./bin; D=$TMPDIR/re/$(basename $T); mkdir -p $D; file $T; lipo -info $T; otool -L $T; echo '--- EXPORTS'; nm -gU $T | head -150; echo '--- IMPORTS'; nm -u $T | rg -v '^__Z|napi_' | tr '\n' ' '; echo; echo '--- STRINGS'; strings -a -n 6 $T | rg -v '^[_$.]' | head -400; otool -tV $T > $D/dis.txt; echo '--- FUNCS'; rg '^[_a-zA-Z].*:$' $D/dis.txt | rg -v '^_?_?Z?N?St3' | head -150
+T=./bin; D=$TMPDIR/re/n-$(basename $T); mkdir -p $D; file $T; lipo -info $T; otool -L $T; echo '--- EXPORTS'; nm -gU $T | head -150; echo '--- IMPORTS'; nm -u $T | rg -v '^__Z|napi_' | tr '\n' ' '; echo; echo '--- STRINGS'; strings -a -n 6 $T | rg -v '^[_$.]' | head -400; otool -tV $T > $D/dis.txt; echo '--- FUNCS'; rg '^[_a-zA-Z].*:$' $D/dis.txt | rg -v '^_?_?Z?N?St3' | head -150
 ```
 Then read one function: `awk '/^FUNC_LABEL:$/{p=1;next} p&&/^[_a-zA-Z].*:$/{exit} p' $D/dis.txt | rg 'bl|b\.|cmp|literal|mov\s+w2'`.
 
 ELF (Linux or BSD) — same idea, shim binaries (`llvm-readelf` / `llvm-nm` if base `readelf`/`nm -D` is missing):
 ```sh
-T=./bin; D=$TMPDIR/re/$(basename $T); mkdir -p $D; file $T; readelf -dW $T | rg NEEDED; echo '--- EXPORTS'; nm -D --defined-only $T | head -150; echo '--- IMPORTS'; nm -D --undefined-only $T | head -80; echo '--- STRINGS'; strings -a -n 6 $T | head -400; objdump -d -M intel $T > $D/dis.txt
+T=./bin; D=$TMPDIR/re/n-$(basename $T); mkdir -p $D; file $T; readelf -dW $T | rg NEEDED; echo '--- EXPORTS'; nm -D --defined-only $T | head -150; echo '--- IMPORTS'; nm -D --undefined-only $T | head -80; echo '--- STRINGS'; strings -a -n 6 $T | head -400; objdump -d -M intel $T > $D/dis.txt
 ```
 
 PE (Windows): `dumpbin /HEADERS /EXPORTS /IMPORTS /DEPENDENTS T`, then `dumpbin /DISASM T > %TEMP%\re\dis.txt`. No VS tools: `llvm-objdump -p -d T`.
@@ -76,8 +77,9 @@ Then slice the needle across the bundle: `rg -uu -o --glob '!node_modules' '.{0,
 
 Go: `go version -m T` alone usually answers the question.
 
-Runtime tracer (attach first, lightest in the attach-tracer row). Then `rg` the log for open/connect/exec:
+Runtime tracer (attach first, lightest in the attach-tracer row). Notes dir, not the union dir. Then `rg` the log for open/connect/exec:
 ```sh
+D=${D:-$TMPDIR/re/n-trace}; mkdir -p "$D"
 # Linux
 strace -f -e file,network,process -o $D/trace.txt -p PID
 # macOS
