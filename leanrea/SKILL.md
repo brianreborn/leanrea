@@ -5,20 +5,20 @@ description: Reverse engineer shipped software with plain local CLI tools, no MC
 
 # leanrea: fast path
 
-Say the op. The shim picks the binary.
+Say the op.
 
 ## Rules
-- Never write the target. Read-only probes (`file`, `nm`, `strings`, disassembly redirected to a file) use the original. **copy-tree** only before a step that writes into the tree. Notes go to `$TMPDIR/re/n-<name>`, not the union dir.
+- Never write the target. Read-only probes use the original. **copy-tree** only before a write. Notes: `$TMPDIR/re/n-<name>`.
 - Route by `file -b T` and the magic bytes, then the cheapest inventory, then decompile.
 - `rg` skips hidden and ignored files. Bundlers hide code (`.webpack/`, `.vite/`). Search extracts with `rg -uu`.
-- Never `cat` a big or minified file. Slice: `rg -o '.{0,200}NEEDLE.{0,200}' F | head`. Dump disassembly once, then grep that file.
+- Never `cat` a big or minified file. Slice: `rg -o '.{0,200}NEEDLE.{0,200}' F | head`.
 - Batch probes into one shell call (`;`, `echo '--- name'`; quote `==`, zsh expands it). Cap with `head` or `-m`.
 - Mark each claim **seen** (file:offset, symbol, or string), **inferred**, or **unknown**. Not found is not "absent". Static reading is not observed execution.
 - A missing tool is not a blocker: next cell in the row, or `brew` / `apt`/`dnf` / `pkg` / `winget` if the user allows it.
 - Stop once the question has evidence. Do not re-verify.
 
 ## Shims
-Light→heavy, left to right. Do not open Frida, lldb, gdb, or windbg if a tracer can answer. Tracer EPERM (container, CI, SIP/AMFI, jail) is **unknown**, not "no behavior".
+Light→heavy. Not Frida first. Tracer EPERM (container, CI, SIP/AMFI, jail) is **unknown**.
 
 | Op | Linux | macOS | BSD | Windows |
 |---|---|---|---|---|
@@ -28,7 +28,7 @@ Light→heavy, left to right. Do not open Frida, lldb, gdb, or windbg if a trace
 | attach-tracer | `strace -f -e file,network,process -o $D/trace.txt -p PID` → `ltrace` → gdb | `fs_usage` / `log stream` → `dtruss` or `truss -f -p PID` → `dtrace` → `lldb` | `ktrace -p PID` + `kdump`, or `truss -f -p PID` → `lldb` | procmon → windbg |
 
 ## copy-tree / remove-copied-tree
-Writable tree, SRC immutable. `D=$TMPDIR/re/<name>`, absolute paths, reuse if mounted. `u` and overlay `w` start empty on one filesystem. EPERM or ENOTSUP: next row; do not write SRC. Unmount, then `rm -rf $D`. `rm` on a live union whiteouts or copy-up into SRC. asar/jadx output is a plain directory. One file (sqlite + `-wal`): reflink or APFS, not a union.
+`D=$TMPDIR/re/<name>`, absolute paths, reuse if mounted. `u` and overlay `w` start empty, same filesystem. EPERM or ENOTSUP: next row. Unmount, then `rm -rf $D` (`rm` on a live union whiteouts or copy-up into SRC). asar/jadx output is a plain directory.
 
 | Union | mount |
 |---|---|
@@ -37,7 +37,7 @@ Writable tree, SRC immutable. `D=$TMPDIR/re/<name>`, absolute paths, reuse if mo
 | unionfs-fuse | `mkdir -p $D/u $D/m && unionfs-fuse -o cow $D/u=RW:SRC=RO $D/m` (binary may be `unionfs`). Off: same fusermount chain. |
 | aufs | `mkdir -p $D/u $D/m && mount -t aufs -o br:$D/u=rw:SRC=ro none $D/m`; `umount $D/m`. |
 | FreeBSD | `mkdir -p $D/u && mount -t unionfs -o below,noatime,copymode=transparent SRC $D/u`. Work `$D/u`; `umount $D/u`. |
-| DragonFly, NetBSD | `mkdir -p $D/u && mount_union -b SRC $D/u`, else next row. Work `$D/u`; `umount $D/u`. |
+| DragonFly, NetBSD | `mkdir -p $D/u && mount_union -b SRC $D/u`. Work `$D/u`; `umount $D/u`. |
 
 No union mount on macOS, OpenBSD, illumos, or Windows.
 
@@ -57,7 +57,7 @@ T=./bin; D=$TMPDIR/re/n-$(basename $T); mkdir -p $D; file $T; lipo -info $T; oto
 ```
 One function: `awk '/^FUNC_LABEL:$/{p=1;next} p&&/^[_a-zA-Z].*:$/{exit} p' $D/dis.txt | rg 'bl|b\.|cmp|literal|mov\s+w2'`.
 
-ELF (Linux/BSD; `llvm-readelf` / `llvm-nm` if `readelf` or `nm -D` is missing):
+ELF:
 ```sh
 T=./bin; D=$TMPDIR/re/n-$(basename $T); mkdir -p $D; file $T; readelf -dW $T | rg NEEDED; echo '--- EXPORTS'; nm -D --defined-only $T | head -150; echo '--- IMPORTS'; nm -D --undefined-only $T | head -80; echo '--- STRINGS'; strings -a -n 6 $T | head -400; objdump -d -M intel $T > $D/dis.txt
 ```
@@ -66,9 +66,8 @@ PE: `dumpbin /HEADERS /EXPORTS /IMPORTS /DEPENDENTS T`, then disassemble into `%
 
 Electron:
 ```sh
-A=./app.asar; X=$TMPDIR/re/asar; rm -rf $X; npx -y @electron/asar extract $A $X && jq '{name,version,main}' $X/package.json; find $X -path '*/node_modules' -prune -o -type f \( -name '*.js' -o -name '*.node' \) -print | head -60; ls ${A}.unpacked/node_modules 2>/dev/null; rg -uu -l --glob '!node_modules' 'exposeInMainWorld' $X
+A=./app.asar; X=$TMPDIR/re/asar; rm -rf $X; npx -y @electron/asar extract $A $X && jq '{name,version,main}' $X/package.json; find $X -path '*/node_modules' -prune -o -type f \( -name '*.js' -o -name '*.node' \) -print | head -60; ls ${A}.unpacked/node_modules 2>/dev/null
 ```
-Slice: `rg -uu -o --glob '!node_modules' '.{0,250}NEEDLE.{0,250}' $X | head -20`.
 
 Go: `go version -m T`. Tracer: attach-tracer into `$D`. `rg` open/connect/exec.
 
@@ -76,31 +75,31 @@ Go: `go version -m T`. Tracer: attach-tracer into `$D`. `rg` open/connect/exec.
 | Target (detect) | Fastest path |
 |---|---|
 | Electron (`app.asar`) | First move. `rg -uu -o --glob '!node_modules' '.{0,120}(ipcMain\.(handle\|handleOnce\|on\|once)\|ipcRenderer\.(invoke\|send\|sendSync\|on)\|contextBridge\.exposeIn(Main\|Isolated)World\|webPreferences\|preload:\|nodeIntegration\|contextIsolation\|sandbox\|\.node\b).{0,120}' X`. `rg -uu -o '"[a-z]+:[a-z0-9:-]+"' X/<main> \| sort -u`. `npx -y @electron/fuses read --app A.app`. |
-| Minified JS | `sourceMappingURL`; `jq -r '.sources[]'` if `sourcesContent`. Webpack: grep the module id, then slice. Pretty: `npx -y prettier --parser babel F > F.pretty.js`. |
+| Minified JS | `sourceMappingURL`; `jq -r '.sources[]'` if `sourcesContent`. Webpack: grep the module id. Pretty: `npx -y prettier --parser babel F > F.pretty.js`. |
 | Hermes / bytenode | Hermes magic `c6 1f bc 03`: `hermes-dec` / `hbc-decompiler`. `.jsc` will not decompile: strings and hooks. |
 | Mach-O | `lipo -thin arm64 -o T1 T` if fat. `otool -l \| rg -A3 'LC_(RPATH\|BUILD_VERSION)'`; `codesign -d --entitlements :- T`; `otool -ov`; `xcrun swift-demangle --compact`. |
-| Native logic | disassemble to `$D/dis.txt` and slice one function. Pseudocode only: Ghidra `analyzeHeadless $D p -import T -postScript DecompileAll.java -deleteProject` or `r2 -qc 'aaa; pdc @ sym.X' T`. |
+| Native logic | Ghidra `analyzeHeadless $D p -import T -postScript DecompileAll.java -deleteProject` or `r2 -qc 'aaa; pdc @ sym.X' T` only for pseudocode. |
 | ELF (Linux/BSD) | First move. `checksec --file T` or `pwn checksec T`. |
 | PE | First move. Resources: `wrestool` or `pefile`. |
-| Go | `go version -m T`. Else `strings -a T \| rg -m1 -A200 'Go buildinf'`. `go tool nm T \| rg main\.`. |
+| Go | `strings -a T \| rg -m1 -A200 'Go buildinf'`. `go tool nm T \| rg main\.`. |
 | Rust | `cargo audit bin T`, or zlib-inflate `.dep-v0` / `__DATA,.dep-v0`. `strings -a T \| rg -o '/rustc/[0-9a-f]{40}' \| sort -u`. `strings -a T \| rg -o '[a-z0-9_-]+-[0-9]+\.[0-9]+\.[0-9]+/src' \| sort -u`. |
 | .NET | `ilspycmd -p -o X T.dll`, then `rg DllImport`. NativeAOT/IL2CPP: native rows. |
 | APK | `jadx -d X --show-bad-code a.apk`, then `rg`. Manifest only: `apktool d --no-src -o X a.apk`. `unzip -l`. `libflutter.so`: `blutter`. `libhermes.so`: Hermes row. |
 | Flutter hash | In `libapp.so`, magic `f5 f5 dc dc`; 32 hex chars at +20 are the snapshot hash. |
 | WASM | `wasm-objdump -x`, `wasm2wat`, `wasm-decompile`. |
-| SQLite | copy-tree the db and `-wal`. `sqlite3 'file:C?mode=ro' '.schema'`; `SELECT * FROM t LIMIT 20`. |
+| SQLite | copy-tree the db and `-wal` (reflink or APFS, not a union). `sqlite3 'file:C?mode=ro' '.schema'`; `SELECT * FROM t LIMIT 20`. |
 | plist / nib / car | `plutil -p F`. `assetutil --info Assets.car`. |
 | pcap / HAR | `tshark -r C -q -z conv,tcp`; `tshark -r C -T fields -e dns.qry.name -e tls.handshake.extensions_server_name -e http.request.full_uri \| sort -u`. HAR: `jq -r '.log.entries[].request \| .method+" "+.url'`. |
 | Firmware | `binwalk -e F` or `unblob -e X F`, then this table. |
-| Website | `curl -sL URL`, then slice the scripts. Runtime: Playwright `page.on('request')` or Chrome `--remote-debugging-port`. |
+| Website | `curl -sL URL`. Runtime: Playwright `page.on('request')` or Chrome `--remote-debugging-port`. |
 | Running app | attach-tracer. Android: `adb logcat`, then `frida -U -f pkg -l hook.js`. Electron `--inspect` only if the RunAsNode/inspect fuses allow it. |
 
 ## Speed
 - A string's function is the label above its literal-pool or `.rodata` xref.
-- A `bl`/`call` name is the protocol. Read the calls, not every instruction.
+- A `bl`/`call` name is the protocol.
 - JS: native call, then its class, then the IPC registration, then preload.
 - Diff list-exports, modules, or `go version -m` before any code.
 - Rebuild the smallest equivalent and test it against the original.
 
 ## Install (only on request)
-`brew` / `apt`/`dnf` / `pkg` `jadx apktool radare2 binwalk`. Linux also `strace ltrace`; BSD base has `llvm-objdump`, `ktrace`, `truss`. Windows: dumpbin, WinDbg, Dependencies, procmon. `npm i -g @electron/asar` · `dotnet tool install -g ilspycmd` · `cargo install cargo-audit`.
+`brew` / `apt`/`dnf` / `pkg` `jadx apktool radare2 binwalk`. Linux also `strace ltrace`; BSD base has `llvm-objdump`, `ktrace`, `truss`. `npm i -g @electron/asar` · `dotnet tool install -g ilspycmd` · `cargo install cargo-audit`.
